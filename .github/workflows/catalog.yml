@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: ['**']
-  create:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
@@ -17,24 +17,18 @@ permissions:
 
 jobs:
   validate:
-    if: >-
-      github.event_name != 'create' ||
-      (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'publicar/v')) ||
-      (github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))
     runs-on: ubuntu-24.04
     outputs:
       publish: ${{ steps.mode.outputs.publish }}
       tag: ${{ steps.mode.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         with:
           persist-credentials: false
       - id: mode
         name: Identificar la solicitud de publicación
         env:
           REQUESTED: ${{ inputs.version }}
-          CREATED_REF: ${{ github.event.ref }}
-          CREATED_TYPE: ${{ github.event.ref_type }}
         shell: bash
         run: |
           set -euo pipefail
@@ -45,18 +39,18 @@ jobs:
               test "$GITHUB_REF" = refs/heads/main
               test "$REQUESTED" = "$version"
               ;;
-            create)
-              if [[ "$CREATED_TYPE" == tag ]]; then
-                test "$CREATED_REF" = "$tag"
-              else
-                test "$CREATED_REF" = "publicar/$tag"
-              fi
+            push)
+              case "$GITHUB_REF" in
+                refs/tags/v*) test "$GITHUB_REF" = "refs/tags/$tag" ;;
+                refs/heads/publicar/v*) test "$GITHUB_REF" = "refs/heads/publicar/$tag" ;;
+                *) echo 'publish=false' >> "$GITHUB_OUTPUT"; exit 0 ;;
+              esac
               ;;
             *) echo 'publish=false' >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           echo 'publish=true' >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         with:
           repository: OSGeo/PROJ
           ref: 1df2be61c0e4732aa1326126113776b291ae7657
@@ -89,7 +83,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6.0.3
         with:
           persist-credentials: false
           fetch-depth: 0
