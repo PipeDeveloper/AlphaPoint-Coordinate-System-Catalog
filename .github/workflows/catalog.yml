@@ -1,0 +1,111 @@
+name: Catálogo de Alpha Point
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  create:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión que se publicará desde main (por ejemplo 0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: >-
+      github.event_name != 'create' ||
+      (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'publicar/v')) ||
+      (github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.mode.outputs.publish }}
+      tag: ${{ steps.mode.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: mode
+        name: Identificar la solicitud de publicación
+        env:
+          REQUESTED: ${{ inputs.version }}
+          CREATED_REF: ${{ github.event.ref }}
+          CREATED_TYPE: ${{ github.event.ref_type }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          tag="v$version"
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              test "$GITHUB_REF" = refs/heads/main
+              test "$REQUESTED" = "$version"
+              ;;
+            create)
+              if [[ "$CREATED_TYPE" == tag ]]; then
+                test "$CREATED_REF" = "$tag"
+              else
+                test "$CREATED_REF" = "publicar/$tag"
+              fi
+              ;;
+            *) echo 'publish=false' >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: OSGeo/PROJ
+          ref: 1df2be61c0e4732aa1326126113776b291ae7657
+          path: .build/upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconstruir el catálogo y validar las descargas
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          bash tools/prepare-source.sh .build/upstream
+          python tools/build.py
+          python tools/validate.py
+      - uses: actions/upload-artifact@v4
+        if: steps.mode.outputs.publish == 'true'
+        with:
+          name: catalogo-validado
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publicacion-del-catalogo
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalogo-validado
+          path: dist
+      - name: Adjuntar el catálogo validado y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: bash tools/publish.sh
+      - name: Descargar el índice estable y verificar los archivos sin credenciales
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python3 tools/validate.py --public; then exit 0; fi
+            sleep "$((attempt * 5))"
+          done
+          exit 1
